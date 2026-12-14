@@ -1090,48 +1090,41 @@ def build_trip_page(site: Site, tabs: list):
                         for b, bl in BAND_LABEL.items()) + "을 정리했습니다.")
     h1 = f"{site.label}에서 차로 2시간 안 아이 나들이 {fmt(len(items))}곳"
     lead = f"{site.label}{josa_eul(site.label)} 기준으로 차로 1시간·2시간 안에 닿는 아이 나들이 장소 {fmt(len(items))}곳입니다. 요금과 운영시간, 실내·야외 여부를 함께 적었습니다."
-    body = []
-    for band, blabel in BAND_LABEL.items():
-        arr = [k for k in items if k.get("band") == band]
-        if not arr:
-            continue
-        arr.sort(key=lambda k: (k.get("min") if isinstance(k.get("min"), (int, float)) else 999, k.get("n") or ""))
-        body.append(f'<h2>{esc(site.label)}에서 {esc(blabel)} <span class="n">{fmt(len(arr))}곳</span></h2>')
-        body.append('<ul class="list">')
-        for k in arr:
-            out = [f'<li>\n<p class="nm">{esc(k.get("n",""))}</p>']
-            bits = [x for x in (k.get("region"), k.get("age")) if x]
-            if bits:
-                out.append(f'<p class="meta">{esc(" · ".join(bits))}</p>')
-            if isinstance(k.get("min"), (int, float)):
-                dm = f"차로 약 {int(k['min'])}분"
-                if isinstance(k.get("km"), (int, float)):
-                    dm += f" · {k['km']}km"
-                if k.get("drive_from"):
-                    dm += f" ({k['drive_from']} 출발)"
-                out.append(f'<p class="meta">🚗 {esc(dm)}</p>')
-            if k.get("hours"):
-                out.append(f'<p class="hours">🕒 {esc(k["hours"])}</p>')
-            if k.get("fee"):
-                out.append(f'<p class="fee">💳 {esc(k["fee"])}</p>')
-            if k.get("desc"):
-                out.append(f'<p class="desc">{esc(k["desc"])}</p>')
-            links = []
-            if k.get("naver"):
-                links.append(f'<a href="{esc(k["naver"])}" target="_blank" rel="nofollow noopener">네이버지도</a>')
-            if k.get("kakao"):
-                links.append(f'<a href="{esc(k["kakao"])}" target="_blank" rel="nofollow noopener">카카오맵</a>')
-            if k.get("src"):
-                s0 = k["src"][0] if isinstance(k["src"], list) and k["src"] else None
-                if s0:
-                    links.append(f'<a href="{esc(s0)}" target="_blank" rel="nofollow noopener">공식 안내</a>')
-            if links:
-                out.append('<p class="links">' + "".join(links) + "</p>")
-            out.append("</li>")
-            body.append("\n".join(out))
-        body.append("</ul>")
-    if not items:
-        body.append('<p class="note">이 사이트에는 해당 자료가 아직 없습니다.</p>')
+    # ── 2MB 제한 대응(2026-12-15): 항목이 많으면 guide/trip/ 을 여러 페이지로 나눈다.
+    TRIP_PAGE_MAX = 1_450_000      # 한 페이지에 담을 항목 HTML 상한 바이트
+
+    def trip_li(k):
+        out = [f'<li>\n<p class="nm">{esc(k.get("n",""))}</p>']
+        bits = [x for x in (k.get("region"), k.get("age")) if x]
+        if bits:
+            out.append(f'<p class="meta">{esc(" · ".join(bits))}</p>')
+        if isinstance(k.get("min"), (int, float)):
+            dm = f"차로 약 {int(k['min'])}분"
+            if isinstance(k.get("km"), (int, float)):
+                dm += f" · {k['km']}km"
+            if k.get("drive_from"):
+                dm += f" ({k['drive_from']} 출발)"
+            out.append(f'<p class="meta">🚗 {esc(dm)}</p>')
+        if k.get("hours"):
+            out.append(f'<p class="hours">🕒 {esc(k["hours"])}</p>')
+        if k.get("fee"):
+            out.append(f'<p class="fee">💳 {esc(k["fee"])}</p>')
+        if k.get("desc"):
+            out.append(f'<p class="desc">{esc(k["desc"])}</p>')
+        links = []
+        if k.get("naver"):
+            links.append(f'<a href="{esc(k["naver"])}" target="_blank" rel="nofollow noopener">네이버지도</a>')
+        if k.get("kakao"):
+            links.append(f'<a href="{esc(k["kakao"])}" target="_blank" rel="nofollow noopener">카카오맵</a>')
+        if k.get("src"):
+            s0 = k["src"][0] if isinstance(k["src"], list) and k["src"] else None
+            if s0:
+                links.append(f'<a href="{esc(s0)}" target="_blank" rel="nofollow noopener">공식 안내</a>')
+        if links:
+            out.append('<p class="links">' + "".join(links) + "</p>")
+        out.append("</li>")
+        return "\n".join(out)
+
     def tld(k):
         o = {"@type": "TouristAttraction", "name": k.get("n") or ""}
         if k.get("region"):
@@ -1143,8 +1136,102 @@ def build_trip_page(site: Site, tabs: list):
         if k.get("naver"):
             o["url"] = k["naver"]
         return o
-    ld = itemlist_ld(h1, site.base + path, items, tld)
-    return path, title, desc, h1, lead, "\n".join(body), ld
+
+    def band_h2(blabel, n, cont=False):
+        return (f'<h2>{esc(site.label)}에서 {esc(blabel)} <span class="n">{fmt(n)}곳</span>'
+                + (" (이어서)" if cont else "") + "</h2>")
+
+    bands = []
+    for band, blabel in BAND_LABEL.items():
+        arr = [k for k in items if k.get("band") == band]
+        if not arr:
+            continue
+        arr.sort(key=lambda k: (k.get("min") if isinstance(k.get("min"), (int, float)) else 999, k.get("n") or ""))
+        bands.append((blabel, [(k, trip_li(k)) for k in arr]))
+
+    # 페이지 수를 먼저 정해 항목을 고르게 나눈다(마지막 페이지가 텅 비지 않게).
+    _total_bytes = sum(len(h.encode("utf-8")) for _bl, rows in bands for _k, h in rows)
+    _n_want = 1
+    while _total_bytes / _n_want > TRIP_PAGE_MAX:
+        _n_want += 1
+    TRIP_PAGE_BUDGET = int(_total_bytes / _n_want * 1.01) + 4096
+
+    # 페이지 나누기 — 밴드 머리글로 페이지를 시작하고, 항목 단위로 예산을 채운다.
+    plan = [[]]
+    used = 0
+    for blabel, rows in bands:
+        i = 0
+        while i < len(rows):
+            hb = len(band_h2(blabel, len(rows) - i, i > 0).encode("utf-8"))
+            if plan[-1] and used + hb > TRIP_PAGE_BUDGET:
+                plan.append([])
+                used = 0
+            chunk = []
+            add = hb
+            while i < len(rows) and used + add + len(rows[i][1].encode("utf-8")) <= TRIP_PAGE_BUDGET:
+                add += len(rows[i][1].encode("utf-8"))
+                chunk.append(rows[i])
+                i += 1
+            if not chunk:
+                add += len(rows[i][1].encode("utf-8"))
+                chunk.append(rows[i])
+                i += 1
+            plan[-1].append((blabel, len(rows), i - len(chunk), chunk))
+            used += add
+            if i < len(rows):
+                plan.append([])
+                used = 0
+    if not items:
+        plan = [[]]
+    n_pages = len(plan)
+    total_n = len(items)
+    out_pages = []
+    for pi, pg in enumerate(plan, start=1):
+        p_path = path if pi == 1 else f"{path}{pi}/"
+        base_rel = "" if pi == 1 else "../" * (pi - 1)
+
+        def pager(cur=pi):
+            if n_pages < 2:
+                return ""
+            bits = [f'<b>{cur} / {n_pages}페이지</b>', f'<span>모두 {fmt(total_n)}곳</span>']
+            for pj in range(1, n_pages + 1):
+                href = base_rel + ("" if pj == 1 else f"{pj}/")
+                if pj == cur:
+                    bits.append(f'<b aria-current="page" style="padding:2px 8px;border-radius:8px;background:#e8f2ec">{pj}</b>')
+                else:
+                    bits.append(f'<a href="{href}" style="padding:2px 8px">{pj}</a>')
+            if cur < n_pages:
+                bits.append(f'<a href="{base_rel}{cur + 1}/">다음 페이지 →</a>')
+            return ('<nav class="pager" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;'
+                    'margin:0 0 18px;padding:10px 12px;background:#fff;border:1px solid #e3e7e1;'
+                    'border-radius:12px;font-size:13.5px">' + " ".join(bits) + "</nav>")
+
+        if not items:
+            p_body = ['<p class="note">이 사이트에는 해당 자료가 아직 없습니다.</p>']
+        else:
+            p_body = []
+            p_top = pager()
+            if p_top:
+                p_body.append(p_top)
+            for blabel, band_n, start, chunk in pg:
+                p_body.append(band_h2(blabel, band_n - start, start > 0))
+                p_body.append('<ul class="list">')
+                for _k, h in chunk:
+                    p_body.append(h)
+                p_body.append("</ul>")
+            if n_pages > 1:
+                p_body.append(pager())
+        p_items = [k for _bl, _bn, _st, chunk in pg for k, _h in chunk]
+        if pi == 1:
+            p_title, p_desc, p_h1, p_lead = title, desc, h1, lead
+        else:
+            p_title = f"{site.label} 아이랑 갈만한곳 {fmt(total_n)}곳 — {pi}페이지 (차로 2시간 안) | {site.label} 생활정보"
+            p_desc = f"{desc} {pi}페이지입니다."
+            p_h1 = f"{site.label}에서 차로 2시간 안 아이 나들이 {fmt(total_n)}곳 — {pi}페이지"
+            p_lead = f"{lead} 이 페이지는 {pi}/{n_pages}페이지입니다."
+        p_ld = itemlist_ld(p_h1, site.base + p_path, p_items, tld)
+        out_pages.append((p_path, p_title, p_desc, p_h1, p_lead, "\n".join(p_body), p_ld))
+    return out_pages
 
 
 MONTH_LABEL = {1: "1월", 2: "2월", 3: "3월", 4: "4월", 5: "5월", 6: "6월",
@@ -2258,7 +2345,7 @@ def main():
     if site.tabs["kids"]:
         built.append(build_kids_page(site, tabs))
     if site.tabs["trip"]:
-        built.append(build_trip_page(site, tabs))
+        built.extend(build_trip_page(site, tabs))
     if site.tabs["event"]:
         built.append(build_event_page(site, tabs))
     if site.tabs["deal"]:
