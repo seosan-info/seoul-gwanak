@@ -209,11 +209,57 @@ def _extract_array(src: str, varname: str):
     return None
 
 
+def _load_data_main(repo: Path):
+    """data/data-main.js + data/data-main-{2,3,...}.js 샤드를 순서대로 합쳐 SITE_DATA 를 만든다.
+    2026-12-16 2MB 분할 — 큰 목록은 샤드 파일이
+    `window.SITE_DATA.<키> = window.SITE_DATA.<키>.concat([...])` 형식으로 이어 붙이므로,
+    여기서도 같은 순서로 이어 붙인다."""
+    def _arr(js: str):
+        i = js.index("concat(")
+        start = js.index("[", i)
+        depth, instr, esc_ = 0, False, False
+        for j in range(start, len(js)):
+            c = js[j]
+            if instr:
+                if esc_:
+                    esc_ = False
+                elif c == "\\":
+                    esc_ = True
+                elif c == '"':
+                    instr = False
+                continue
+            if c == '"':
+                instr = True
+            elif c == "[":
+                depth += 1
+            elif c == "]":
+                depth -= 1
+                if depth == 0:
+                    return json.loads(js[start:j + 1])
+        return None
+
+    ddir = repo / "data"
+    files = [ddir / "data-main.js"]
+    n = 2
+    while (ddir / ("data-main-%d.js" % n)).is_file():
+        files.append(ddir / ("data-main-%d.js" % n))
+        n += 1
+    data = _extract_object(files[0].read_text(encoding="utf-8"), "window.SITE_DATA")
+    for f in files[1:]:
+        js = f.read_text(encoding="utf-8")
+        for m in re.finditer(r"window\.SITE_DATA\.([A-Za-z0-9_]+)\s*=\s*window\.SITE_DATA\.\1\.concat\(", js):
+            key = m.group(1)
+            part = _arr(js[m.start():])
+            if isinstance(part, list):
+                data[key] = (data.get(key) or []) + part
+    return data
+
+
 def load_data(repo: Path) -> dict:
     src = (repo / "index.html").read_text(encoding="utf-8")
     _dm = repo / "data" / "data-main.js"
     if _dm.is_file():
-        data = _extract_object(_dm.read_text(encoding="utf-8"), "window.SITE_DATA")
+        data = _load_data_main(repo)
     else:
         data = _extract_object(src)
     # 병의원 데이터가 별도 파일로 분리된 사이트(iksan, jeongeup 등) 병합
